@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GoldBoxExplorerQt VERSION 1.0.0 LANGUAGES CXX)
+project(GoldBoxExplorerQt VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,7 @@ add_executable(gbexplorer
     src/core/daxfile.cpp
     src/core/game.cpp
     src/core/container.cpp
+    src/core/archive.cpp
     src/core/adf.cpp
     src/core/tempfolder.cpp
     src/core/zip.cpp
@@ -229,6 +230,19 @@ if(BUILD_TESTING)
                                  ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         endif()
     endforeach()
+
+    # Unpack/pack: every encoder on generated data, and the synthetic
+    # containers rebuilt as is (identical) and compressed again.
+    add_test(NAME archive_codecs COMMAND gbexplorer --codec-check)
+    set(_repack_files "")
+    foreach(test_file ECL1.DAX TESTITEM.DAX MIXED.DAX TESTDAA.DAA DAXIN.DAA STRINGS.GLB AMIGA.TLB)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/testdata/${test_file}")
+            list(APPEND _repack_files "${CMAKE_CURRENT_SOURCE_DIR}/testdata/${test_file}")
+        endif()
+    endforeach()
+    if(_repack_files)
+        add_test(NAME archive_repack COMMAND gbexplorer --repack-check ${_repack_files})
+    endif()
 
     # ECL Basic in the Death Knights of Krynn and Pool of Radiance dialects
     # (synthetic programs from tools/make_testdata.py).

@@ -5,6 +5,8 @@
 #include <QFile>
 #include <QFileInfo>
 
+#include <QHash>
+
 #include <cstring>
 
 namespace {
@@ -320,4 +322,185 @@ QByteArray DaxFile::decode(const QByteArray &input, int outputSize)
         }
     }
     return output;
+}
+
+// SSI RLE: n >= 0 copies n + 1 bytes, n < 0 repeats the next byte -n times.
+QByteArray DaxFile::encode(const QByteArray &input)
+{
+    QByteArray out;
+    const int size = input.size();
+    int i = 0;
+    QByteArray literal;
+    auto flush = [&]() {
+        while (!literal.isEmpty()) {
+            const int n = qMin(128, int(literal.size()));
+            out.append(static_cast<char>(n - 1));
+            out.append(literal.left(n));
+            literal.remove(0, n);
+        }
+    };
+    while (i < size) {
+        int run = 1;
+        while (i + run < size && run < 128 && input.at(i + run) == input.at(i))
+            ++run;
+        if (run >= 3) {
+            flush();
+            out.append(static_cast<char>(-run));
+            out.append(input.at(i));
+            i += run;
+        } else {
+            literal.append(input.mid(i, run));
+            i += run;
+        }
+    }
+    flush();
+    return out;
+}
+
+// ByteKiller: tokens for the output read backwards (see byteKillerUnpack),
+// bits packed into longwords read from the end of the block.
+QByteArray DaxFile::packByteKiller(const QByteArray &input)
+{
+    const int n = input.size();
+    if (n == 0)
+        return {};
+    // R = the output in decoding order (last byte first)
+    QByteArray r(n, '\0');
+    for (int i = 0; i < n; ++i)
+        r[i] = input.at(n - 1 - i);
+    const auto *d = reinterpret_cast<const quint8 *>(r.constData());
+
+    QVector<quint8> bits;
+    bits.reserve(n * 9);
+    auto put = [&bits](quint32 value, int count) {
+        for (int k = count - 1; k >= 0; --k)
+            bits.append(static_cast<quint8>((value >> k) & 1));
+    };
+    QByteArray literals;
+    auto flush = [&]() {
+        int at = 0;
+        while (at < literals.size()) {
+            const int left = literals.size() - at;
+            int take;
+            if (left >= 9) {
+                take = qMin(264, left);
+                put(1, 1);
+                put(3, 2);
+                put(take - 9, 8);
+            } else {
+                take = left;
+                put(0, 2);
+                put(take - 1, 3);
+            }
+            for (int k = 0; k < take; ++k)
+                put(static_cast<quint8>(literals.at(at + k)), 8);
+            at += take;
+        }
+        literals.clear();
+    };
+
+    QHash<quint32, QVector<int>> chains;
+    auto key = [d](int i) { return (quint32(d[i]) << 8) | d[i + 1]; };
+    auto insert = [&](int i) {
+        if (i + 1 < n) {
+            QVector<int> &v = chains[key(i)];
+            v.append(i);
+            if (v.size() > 96)
+                v.remove(0, v.size() - 96);
+        }
+    };
+
+    int i = 0;
+    while (i < n) {
+        int bestLen = 0;
+        int bestDist = 0;
+        if (i + 1 < n) {
+            const auto it = chains.constFind(key(i));
+            if (it != chains.constEnd()) {
+                const QVector<int> &v = it.value();
+                for (int k = v.size() - 1; k >= 0; --k) {
+                    const int dist = i - v.at(k);
+                    if (dist > 4095)
+                        break;
+                    int len = 0;
+                    const int maxLen = qMin(256, n - i);
+                    while (len < maxLen && d[v.at(k) + len] == d[i + len])
+                        ++len;
+                    // the short forms reach less far
+                    int usable = len;
+                    if (usable == 2 && dist > 255)
+                        usable = 0;
+                    if (usable == 3 && dist > 511)
+                        usable = 0;
+                    if (usable == 4 && dist > 1023)
+                        usable = 0;
+                    if (usable > bestLen) {
+                        bestLen = usable;
+                        bestDist = dist;
+                        if (len == maxLen)
+                            break;
+                    }
+                }
+            }
+        }
+        if (bestLen >= 2) {
+            flush();
+            if (bestLen == 2) {
+                put(1, 2);              // 0 1
+                put(bestDist, 8);
+            } else if (bestLen == 3 && bestDist <= 511) {
+                put(1, 1);
+                put(0, 2);
+                put(bestDist, 9);
+            } else if (bestLen == 4 && bestDist <= 1023) {
+                put(1, 1);
+                put(1, 2);
+                put(bestDist, 10);
+            } else {
+                put(1, 1);
+                put(2, 2);
+                put(bestLen - 1, 8);
+                put(bestDist, 12);
+            }
+            for (int k = 0; k < bestLen; ++k)
+                insert(i + k);
+            i += bestLen;
+        } else {
+            literals.append(static_cast<char>(d[i]));
+            insert(i);
+            ++i;
+        }
+    }
+    flush();
+
+    // first word: N % 32 bits and a marker bit; then whole words
+    const int total = bits.size();
+    const int first = total % 32;
+    quint32 initial = 1u << first;
+    for (int k = 0; k < first; ++k)
+        initial |= quint32(bits.at(k)) << k;
+    QVector<quint32> words;
+    for (int at = first; at < total; at += 32) {
+        quint32 w = 0;
+        for (int k = 0; k < 32; ++k)
+            w |= quint32(bits.at(at + k)) << k;
+        words.append(w);
+    }
+    quint32 checksum = initial;
+    for (quint32 w : words)
+        checksum ^= w;
+
+    QByteArray out;
+    auto be32 = [&out](quint32 v) {
+        out.append(static_cast<char>(v >> 24));
+        out.append(static_cast<char>(v >> 16));
+        out.append(static_cast<char>(v >> 8));
+        out.append(static_cast<char>(v));
+    };
+    for (int k = words.size() - 1; k >= 0; --k)
+        be32(words.at(k));
+    be32(initial);
+    be32(checksum);
+    be32(static_cast<quint32>(n));
+    return out;
 }

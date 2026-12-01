@@ -30,4 +30,12 @@ int compressionMethod(const QByteArray &library);
 // message) when the method is unknown or the stream is damaged.
 QByteArray decompress(const QByteArray &library, QString *error = nullptr);
 
+// Compresses an uncompressed library (byte 10 = 0) with method 3 or 5, so
+// that decompress() gives it back; method 0 returns it unchanged.  The header
+// keeps the uncompressed size; slack is the 16-bit word stored before the
+// stream (the game skips it; the original files hold small values).  The
+// result has an even length, like the files of the games.
+QByteArray compress(const QByteArray &library, int method, quint16 slack = 0,
+                    QString *error = nullptr);
+
 } // namespace GlibCodec

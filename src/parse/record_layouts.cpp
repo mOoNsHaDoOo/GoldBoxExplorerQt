@@ -1,6 +1,8 @@
 #include "parse/record_layouts.h"
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 
 namespace {
 
@@ -194,6 +196,154 @@ QByteArray unpack(const QByteArray &file, QString *error)
     }
     out.truncate(imageSize);
     return out;
+}
+
+QByteArray pack(const QByteArray &image)
+{
+    if (image.size() != imageSize)
+        return {};
+    // 1. run-length pairs over words: (n, v) = n words v:v, (0, n) + 2n bytes
+    QByteArray tokens;
+    const int words = imageSize / 2;
+    auto word = [&image](int i) { return image.mid(2 * i, 2); };
+    QByteArray literal;
+    auto flush = [&]() {
+        while (!literal.isEmpty()) {
+            const int n = qMin(255, int(literal.size()) / 2);
+            tokens.append(char(0));
+            tokens.append(char(n));
+            tokens.append(literal.left(2 * n));
+            literal.remove(0, 2 * n);
+        }
+    };
+    int i = 0;
+    while (i < words) {
+        const QByteArray w = word(i);
+        int run = 1;
+        if (w.at(0) == w.at(1)) {
+            while (i + run < words && run < 255 && word(i + run) == w)
+                ++run;
+        }
+        if (run >= 2) {
+            flush();
+            tokens.append(char(run));
+            tokens.append(w.at(0));
+        } else {
+            literal.append(w);
+        }
+        i += run;
+    }
+    flush();
+
+    // 2. Huffman code over the token bytes
+    struct Node
+    {
+        qint64 weight = 0;
+        int symbol = -1;
+        int zero = -1;
+        int one = -1;
+    };
+    QVector<Node> nodes;
+    QVector<qint64> count(256, 0);
+    for (char c : tokens)
+        ++count[quint8(c)];
+    QVector<int> live;
+    for (int b = 0; b < 256; ++b) {
+        if (count[b]) {
+            Node n;
+            n.weight = count[b];
+            n.symbol = b;
+            live.append(nodes.size());
+            nodes.append(n);
+        }
+    }
+    if (live.isEmpty())
+        return {};
+    while (live.size() > 1) {
+        std::sort(live.begin(), live.end(), [&nodes](int a, int b) {
+            return nodes[a].weight != nodes[b].weight ? nodes[a].weight > nodes[b].weight : a > b;
+        });
+        const int a = live.takeLast();
+        const int b = live.takeLast();
+        Node n;
+        n.weight = nodes[a].weight + nodes[b].weight;
+        n.zero = a;
+        n.one = b;
+        live.append(nodes.size());
+        nodes.append(n);
+    }
+    const int root = live.first();
+    QVector<QVector<quint8>> code(256);
+    std::function<void(int, QVector<quint8>)> walk = [&](int n, QVector<quint8> path) {
+        if (nodes[n].symbol >= 0) {
+            code[nodes[n].symbol] = path;
+            return;
+        }
+        QVector<quint8> zero = path;
+        zero.append(0);
+        walk(nodes[n].zero, zero);
+        path.append(1);
+        walk(nodes[n].one, path);
+    };
+    walk(root, {});
+
+    // tree: inner node = word w (bit 1: skip w bytes after it), leaf = 0, value
+    QByteArray tree;
+    auto put16 = [](QByteArray &d, int at, int v) {
+        d[at] = char((v >> 8) & 0xFF);
+        d[at + 1] = char(v & 0xFF);
+    };
+    std::function<void(int)> emitNode = [&](int n) {
+        const int at = tree.size();
+        tree.append(2, '\0');
+        if (nodes[n].symbol >= 0) {
+            put16(tree, at, 0);
+            tree.append(2, '\0');
+            put16(tree, at + 2, 0xFF00 | nodes[n].symbol);
+            return;
+        }
+        emitNode(nodes[n].zero);
+        put16(tree, at, tree.size() - (at + 2));
+        emitNode(nodes[n].one);
+    };
+    emitNode(root);
+
+    QByteArray bitsOut;
+    quint32 current = 0;
+    int filled = 0;
+    for (char c : tokens) {
+        for (quint8 b : code[quint8(c)]) {
+            current = (current << 1) | b;
+            if (++filled == 32) {
+                for (int k = 3; k >= 0; --k)
+                    bitsOut.append(char((current >> (8 * k)) & 0xFF));
+                current = 0;
+                filled = 0;
+            }
+        }
+    }
+    if (filled) {
+        current <<= (32 - filled);
+        for (int k = 3; k >= 0; --k)
+            bitsOut.append(char((current >> (8 * k)) & 0xFF));
+    }
+    if (bitsOut.isEmpty())
+        bitsOut.append(4, '\0');
+
+    QByteArray out;
+    auto put32 = [&out](quint32 v) {
+        for (int k = 3; k >= 0; --k)
+            out.append(char((v >> (8 * k)) & 0xFF));
+    };
+    const quint32 treeAt = 0x0C + quint32(bitsOut.size());
+    put32(quint32(imageSize));
+    put32(treeAt);
+    put32(treeAt + quint32(tree.size()));
+    out += bitsOut;
+    out += tree;
+    out.append(2, '\0');      // word table (unused)
+    out.append(2, '\0');
+    return unpack(out) == image ? out : QByteArray();
 }
 
 } // namespace DkkGlobals

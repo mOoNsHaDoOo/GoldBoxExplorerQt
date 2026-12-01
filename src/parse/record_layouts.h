@@ -58,4 +58,9 @@ constexpr int imageSize = 0x7FEA;
 bool looksLikeGlobals(const QByteArray &file);
 QByteArray unpack(const QByteArray &file, QString *error = nullptr);
 
+// The inverse of unpack(): word run-length pairs, then a Huffman code over
+// single bytes (tree and an unused two-byte word table after the bits).
+// Returns an empty array unless image has imageSize bytes.
+QByteArray pack(const QByteArray &image);
+
 } // namespace DkkGlobals

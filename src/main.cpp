@@ -27,6 +27,8 @@
 #include <QDir>
 #include <QFile>
 #include <QStackedWidget>
+#include "core/archive.h"
+
 #include <QStyleFactory>
 #include <QTimer>
 
@@ -100,12 +102,61 @@ int main(int argc, char *argv[])
         return printEclBasic(QString::fromLocal8Bit(argv[1 + 1]), block, forced);
     }
 
+    // --unpack FILE FOLDER, --pack FOLDER FILE [--recompress],
+    // --repack-check FILE...: archive tools (no display needed)
+    if (argc >= 4 && std::strcmp(argv[1], "--unpack") == 0) {
+        QStringList log;
+        QString error;
+        const bool ok = Archive::unpack(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]), &log,
+                                        &error);
+        for (const QString &line : log)
+            std::printf("%s\n", qPrintable(line));
+        if (!ok)
+            std::fprintf(stderr, "unpack failed: %s\n", qPrintable(error));
+        return ok ? 0 : 1;
+    }
+    if (argc >= 4 && std::strcmp(argv[1], "--pack") == 0) {
+        Archive::Options options;
+        options.recompress = argc >= 5 && std::strcmp(argv[4], "--recompress") == 0;
+        QStringList log;
+        QString error;
+        const bool ok = Archive::pack(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]), options,
+                                      &log, &error);
+        for (const QString &line : log)
+            std::printf("%s\n", qPrintable(line));
+        if (!ok)
+            std::fprintf(stderr, "pack failed: %s\n", qPrintable(error));
+        return ok ? 0 : 1;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--codec-check") == 0) {
+        QStringList log;
+        QString error;
+        const bool ok = Archive::codecCheck(&log, &error);
+        std::printf("%s\n", ok ? qPrintable(log.join(QLatin1Char('\n'))) : qPrintable(QStringLiteral("FAIL ") + error));
+        return ok ? 0 : 1;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "--repack-check") == 0) {
+        int failures = 0;
+        for (int i = 2; i < argc; ++i) {
+            QStringList log;
+            QString error;
+            if (Archive::selfCheck(QString::fromLocal8Bit(argv[i]), &log, &error)) {
+                for (const QString &line : log)
+                    std::printf("%s\n", qPrintable(line));
+            } else {
+                std::printf("FAIL %s: %s\n", argv[i], qPrintable(error));
+                ++failures;
+            }
+        }
+        return failures ? 1 : 0;
+    }
+
     QApplication app(argc, argv);
     app.installEventFilter(new VisualTabsFirst(&app));   // picture and sound tabs first
     QApplication::setOrganizationName(QStringLiteral("GoldBoxExplorer"));
     QApplication::setApplicationName(QStringLiteral("GoldBoxExplorerQt"));
     QApplication::setApplicationDisplayName(QStringLiteral("Gold Box Explorer"));
-    QApplication::setApplicationVersion(QStringLiteral("1.00"));
+    QApplication::setApplicationVersion(QStringLiteral("1.01"));
 
     if (QStyleFactory::keys().contains(QStringLiteral("Fusion"), Qt::CaseInsensitive))
         QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));

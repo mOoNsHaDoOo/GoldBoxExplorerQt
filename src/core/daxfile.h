@@ -36,6 +36,11 @@ public:
     // container browser can decode a single block.
     static bool unpackByteKiller(const QByteArray &block, int expectedSize, QByteArray &output);
 
+    // Encoders, the inverse of decode() and unpackByteKiller(): their output
+    // decodes back to the input (checked by the callers that rebuild files).
+    static QByteArray encode(const QByteArray &input);
+    static QByteArray packByteKiller(const QByteArray &input);
+
 private:
     QString m_fileName;
     QString m_error;

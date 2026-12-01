@@ -25,7 +25,7 @@ conversion was developed with AI assistance (DeepSeek Flash V4.1).
 
 ## Status
 
-Current version: **1.00**.
+Current version: **1.01**.
 
 The macOS build is the primary target and has been exercised with synthetic
 DAX/TLB/GEO/ECL/IFF/8SVX/DAA files and with real Amiga *Champions of Krynn*,
@@ -64,6 +64,12 @@ project is portable to Linux and Windows.
 
 ### Recent additions
 
+- **Unpack and pack (decompile / compile)** of every compressed container
+  of the games (DAX, Amiga DAX, DAA, DAA sequences, GLB/TLB with nested and
+  compressed libraries, `globals.daa`): File menu and `--unpack` / `--pack`
+  / `--repack-check`, with encoders for SSI RLE, ByteKiller, GLIB LZW and
+  LZ and the Death Knights of Krynn Huffman code. See "Unpacking and
+  packing" below.
 - **Amiga picture palettes.** Palettes of the GLIB picture libraries are
   rounded to 4 bits per gun, as the game does when it loads them. The
   saturated colours of some `BIGPIC.TLB` pictures of Secret of the Silver
@@ -318,6 +324,43 @@ Use `$(brew --prefix qtbase)/bin/macdeployqt` if Qt was installed as
 
 The root folder is stored with `QSettings` under the `GoldBoxExplorer` /
 `GoldBoxExplorerQt` organization/application names.
+
+### Unpacking and packing (decompile / compile)
+
+**File → Unpack (Decompile) to Folder...** writes the selected file as a
+folder `NAME.unpacked`, one file per block with its decoded bytes, and
+**File → Pack (Compile) Folder into File...** rebuilds the file from that
+folder after the blocks have been edited. The same from the command line:
+
+```sh
+./build/gbexplorer --unpack ECL1.DAX ECL1.DAX.unpacked
+# edit ECL1.DAX.unpacked/0003_id032.bin ...
+./build/gbexplorer --pack ECL1.DAX.unpacked ECL1.DAX            # add --recompress to encode every block
+./build/gbexplorer --repack-check FILE...                        # unpack + pack + compare, no output files
+```
+
+Supported files (all the compressed containers of the games):
+
+| File | Directory | Compression |
+| --- | --- | --- |
+| `.DAX` of DOS, Champions and Death Knights of Krynn | little-endian, 9 bytes per block | SSI RLE (or stored) |
+| `.DAX` of Pool of Radiance (Amiga) | big-endian, 10 bytes per block | ByteKiller |
+| `.DAA` (Krynn games) | big-endian, 9 bytes per block | SSI RLE |
+| `PIC*.DAA`, `SPRIT*.DAA` picture sequences | big-endian, 6 bytes per block | kept as they are (ByteRun1 frames) |
+| `.GLB`, `.TLB` (Azure Bonds, Silver Blades, Pools of Darkness, Dark Queen) | GLIB pointer table; libraries inside libraries become subfolders | method 3 (LZW), method 5 (LZ) or none |
+| `globals.daa` (Death Knights of Krynn) | single image | Huffman-coded word runs |
+
+`manifest.txt` in each folder lists the directory (block ids, codec, order
+of the data; for GLIB the header, the compression and the pointers) and can
+be edited to add or remove blocks. A block whose file is unchanged keeps its
+original stored bytes, so an untouched folder gives back the original file
+byte for byte; changed blocks are compressed again with the codec of their
+entry, and each one is decoded and compared before the file is written. With
+the disks of all seven games, all 277 such files come back identical, and
+compressing every block again gives files that decode to the same blocks
+(97.8% to 100.4% of the original size, so they still fit on the disks).
+`pointers.daa` (mouse pointers, not compressed) and the PC `TILE` libraries
+are not handled.
 
 ### Format limitations
 

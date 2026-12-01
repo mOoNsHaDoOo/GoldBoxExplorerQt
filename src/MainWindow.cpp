@@ -2,6 +2,7 @@
 
 #include "ExportDialog.h"
 #include "core/adf.h"
+#include "core/archive.h"
 #include "core/tempfolder.h"
 #include "core/zip.h"
 #include "plugins/containerplugin.h"
@@ -262,6 +263,13 @@ void MainWindow::buildMenus()
 
     QAction *exportAction = fileMenu->addAction(QStringLiteral("&Export..."));
     connect(exportAction, &QAction::triggered, this, &MainWindow::exportCurrentFile);
+
+    // DAX / DAA / GLIB: one file per block, and back (see core/archive.h)
+    fileMenu->addSeparator();
+    QAction *unpackAction = fileMenu->addAction(QStringLiteral("&Unpack (Decompile) to Folder..."));
+    connect(unpackAction, &QAction::triggered, this, &MainWindow::unpackCurrentFile);
+    QAction *packAction = fileMenu->addAction(QStringLiteral("&Pack (Compile) Folder into File..."));
+    connect(packAction, &QAction::triggered, this, &MainWindow::packFolder);
 
     fileMenu->addSeparator();
     QAction *exitAction = fileMenu->addAction(QStringLiteral("E&xit"));
@@ -655,6 +663,73 @@ void MainWindow::exportCurrentFile()
 
     ExportDialog dialog(m_plugin.get(), m_currentFile, this);
     dialog.exec();
+}
+
+void MainWindow::unpackCurrentFile()
+{
+    if (m_currentFile.isEmpty() || !Archive::canUnpack(m_currentFile)) {
+        QMessageBox::information(this, QStringLiteral("Unpack"),
+                                 QStringLiteral("Select a DAX, DAA, GLB or TLB file (or globals.daa) first."));
+        return;
+    }
+    const QString parent = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Folder for the unpacked blocks"), QFileInfo(m_currentFile).absolutePath());
+    if (parent.isEmpty())
+        return;
+    const QString folder = QDir(parent).filePath(QFileInfo(m_currentFile).fileName() + QStringLiteral(".unpacked"));
+    QDir target(folder);
+    if (target.exists() && !target.isEmpty()) {
+        if (!target.exists(QStringLiteral("manifest.txt"))) {
+            QMessageBox::warning(this, QStringLiteral("Unpack"),
+                                 QStringLiteral("%1 already exists and is not an unpacked file: "
+                                                "choose another folder.").arg(folder));
+            return;
+        }
+        if (QMessageBox::question(this, QStringLiteral("Unpack"),
+                                  QStringLiteral("%1 already exists. Replace it?").arg(folder))
+            != QMessageBox::Yes)
+            return;
+        target.removeRecursively();
+    }
+    QStringList log;
+    QString error;
+    if (!Archive::unpack(m_currentFile, folder, &log, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Unpack"), QStringLiteral("Unpack failed: %1").arg(error));
+        return;
+    }
+    QMessageBox::information(
+        this, QStringLiteral("Unpack"),
+        QStringLiteral("%1\n\nUnpacked into %2.\nEdit the block files, then use File > Pack (Compile) "
+                       "Folder into File to rebuild it; unchanged blocks keep their original bytes.")
+            .arg(log.join(QLatin1Char('\n')), folder));
+}
+
+void MainWindow::packFolder()
+{
+    const QString folder = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Unpacked folder (with manifest.txt)"),
+        m_currentDirectory.isEmpty() ? QDir::homePath() : m_currentDirectory);
+    if (folder.isEmpty())
+        return;
+    if (!QFileInfo::exists(QDir(folder).filePath(QStringLiteral("manifest.txt")))) {
+        QMessageBox::warning(this, QStringLiteral("Pack"),
+                             QStringLiteral("%1 has no manifest.txt: it is not an unpacked file.").arg(folder));
+        return;
+    }
+    QString name = QFileInfo(folder).fileName();
+    if (name.endsWith(QStringLiteral(".unpacked")))
+        name.chop(9);
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Rebuilt file"), QDir(QFileInfo(folder).absolutePath()).filePath(name));
+    if (path.isEmpty())
+        return;
+    QStringList log;
+    QString error;
+    if (!Archive::pack(folder, path, Archive::Options(), &log, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Pack"), QStringLiteral("Pack failed: %1").arg(error));
+        return;
+    }
+    QMessageBox::information(this, QStringLiteral("Pack"), log.join(QLatin1Char('\n')));
 }
 
 void MainWindow::showAbout()

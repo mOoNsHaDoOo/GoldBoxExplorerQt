@@ -49,6 +49,8 @@ private:
     void selectRootFolder();
     void selectArchive();
     void exportCurrentFile();
+    void unpackCurrentFile();
+    void packFolder();
     void showAbout();
     // Amiga disk images and ZIP archives: extracted into the temporary
     // folder and shown as extra top-level folders of the tree ([ADF], [ZIP]).
